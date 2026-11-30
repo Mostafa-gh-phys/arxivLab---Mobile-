@@ -29,11 +29,15 @@ function bumpVersion(versionName, bumpType) {
 }
 
 const args = process.argv.slice(2);
+const setArg = args.find((a) => a.startsWith('--set='))?.split('=')[1];
 const bumpArg = args.find((a) => a.startsWith('--bump='))?.split('=')[1];
 const buildArg = args.find((a) => a.startsWith('--build='))?.split('=')[1];
 
 const versionData = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
-if (bumpArg && bumpArg !== 'none') {
+if (setArg) {
+  parseSemver(setArg);
+  versionData.versionName = setArg.trim();
+} else if (bumpArg && bumpArg !== 'none') {
   versionData.versionName = bumpVersion(versionData.versionName, bumpArg);
 }
 

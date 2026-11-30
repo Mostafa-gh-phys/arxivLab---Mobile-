@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import type { AlertFrequency, ArxivCategory } from '../types/arxiv';
-import { ARXIV_CATEGORIES } from '../utils/arxivParser';
+import { ARXIV_FIELD_GROUPS } from '../utils/arxivTaxonomy';
 
 interface NewAlertModalProps {
   isOpen: boolean;
@@ -135,7 +135,7 @@ export const NewAlertModal: React.FC<NewAlertModalProps> = ({ isOpen, onClose, o
                 htmlFor="alert-category-select"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                Subject Category
+                Subject Field
               </label>
               <select
                 id="alert-category-select"
@@ -143,10 +143,15 @@ export const NewAlertModal: React.FC<NewAlertModalProps> = ({ isOpen, onClose, o
                 onChange={(e) => setCategory(e.target.value as ArxivCategory)}
                 className="mt-1.5 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#B31B1B] focus:outline-none dark:border-slate-700 dark:bg-[#0B0F14] dark:text-slate-100"
               >
-                {ARXIV_CATEGORIES.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.label} — {cat.description}
-                  </option>
+                <option value="all">All Fields (All Archives)</option>
+                {ARXIV_FIELD_GROUPS.map((group) => (
+                  <optgroup key={group.id} label={group.label}>
+                    {group.fields.map((field) => (
+                      <option key={field.code} value={field.code}>
+                        {field.code} — {field.name}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </div>

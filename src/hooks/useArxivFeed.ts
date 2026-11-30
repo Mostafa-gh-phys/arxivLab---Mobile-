@@ -1,10 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ArxivCategory, ArxivPaper, ArxivSortBy } from '../types/arxiv';
+import type {
+  AnnounceType,
+  ArxivPaper,
+  ArxivSortBy,
+  FeedMode,
+} from '../types/arxiv';
 import { SEED_PAPERS } from '../utils/arxivParser';
+
+const SELECTED_FIELDS_KEY = 'arxivlab_selected_fields_v1';
+
+function loadSavedFields(): string[] {
+  try {
+    const raw = localStorage.getItem(SELECTED_FIELDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 interface FeedState {
   papers: ArxivPaper[];
   totalResults: number;
+  mailingDate: string | null;
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
@@ -13,13 +32,16 @@ interface FeedState {
 }
 
 export function useArxivFeed() {
+  const [feedMode, setFeedMode] = useState<FeedMode>('mailing');
+  const [announceFilter, setAnnounceFilter] = useState<'all' | 'new' | 'cross' | 'replace'>('all');
   const [query, setQuery] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
-  const [category, setCategory] = useState<ArxivCategory>('all');
+  const [selectedFields, setSelectedFieldsState] = useState<string[]>(() => loadSavedFields());
   const [sortBy, setSortBy] = useState<ArxivSortBy>('submittedDate');
   const [state, setState] = useState<FeedState>({
     papers: [],
     totalResults: 0,
+    mailingDate: null,
     loading: true,
     loadingMore: false,
     error: null,
@@ -27,10 +49,37 @@ export function useArxivFeed() {
     notice: null,
   });
 
+  const setSelectedFields = useCallback((next: string[]) => {
+    const cleaned = Array.from(new Set(next.map((f) => f.trim()).filter(Boolean)));
+    setSelectedFieldsState(cleaned);
+    try {
+      localStorage.setItem(SELECTED_FIELDS_KEY, JSON.stringify(cleaned));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const toggleSingleQuickField = useCallback(
+    (code: string) => {
+      if (code === 'all') {
+        setSelectedFields([]);
+        return;
+      }
+      if (selectedFields.length === 1 && selectedFields[0] === code) {
+        setSelectedFields([]);
+      } else {
+        setSelectedFields([code]);
+      }
+    },
+    [selectedFields, setSelectedFields]
+  );
+
   const fetchFeed = useCallback(
     async (opts: {
+      mode: FeedMode;
+      announce: 'all' | 'new' | 'cross' | 'replace';
       search: string;
-      cat: ArxivCategory;
+      fields: string[];
       sort: ArxivSortBy;
       start: number;
       append: boolean;
@@ -43,9 +92,39 @@ export function useArxivFeed() {
       }));
 
       try {
+        if (opts.mode === 'mailing') {
+          const params = new URLSearchParams({
+            fields: opts.fields.join(','),
+            query: opts.search,
+            announceType: opts.announce,
+          });
+          const res = await fetch(`/api/arxiv/mailing?${params.toString()}`);
+          if (!res.ok) throw new Error(`Mailing request failed (${res.status})`);
+          const data = (await res.json()) as {
+            papers: ArxivPaper[];
+            totalResults: number;
+            mailingDate: string | null;
+            source: 'live' | 'offline-archive';
+            notice?: string;
+          };
+
+          setState({
+            papers: data.papers,
+            totalResults: data.totalResults,
+            mailingDate: data.mailingDate,
+            loading: false,
+            loadingMore: false,
+            error: null,
+            source: data.source,
+            notice: data.notice || null,
+          });
+          return;
+        }
+
         const params = new URLSearchParams({
           query: opts.search,
-          category: opts.cat,
+          fields: opts.fields.join(','),
+          category: opts.fields.length === 1 ? opts.fields[0] : 'all',
           sortBy: opts.sort,
           sortOrder: 'descending',
           start: String(opts.start),
@@ -66,6 +145,7 @@ export function useArxivFeed() {
         setState((prev) => ({
           papers: opts.append ? [...prev.papers, ...data.papers] : data.papers,
           totalResults: data.totalResults,
+          mailingDate: null,
           loading: false,
           loadingMore: false,
           error: null,
@@ -75,10 +155,14 @@ export function useArxivFeed() {
       } catch {
         const q = opts.search.trim().toLowerCase();
         const filtered = SEED_PAPERS.filter((paper) => {
-          if (opts.cat !== 'all') {
-            if (paper.primaryCategory !== opts.cat && !paper.categories.includes(opts.cat)) {
-              return false;
-            }
+          if (opts.fields.length > 0) {
+            const matchesField = opts.fields.some(
+              (f) => paper.primaryCategory === f || paper.categories.includes(f)
+            );
+            if (!matchesField) return false;
+          }
+          if (opts.mode === 'mailing' && opts.announce !== 'all') {
+            if (paper.announceType !== (opts.announce as AnnounceType)) return false;
           }
           if (q) {
             const hay = `${paper.title} ${paper.summary} ${paper.authors.join(' ')} ${paper.id}`.toLowerCase();
@@ -90,6 +174,7 @@ export function useArxivFeed() {
         setState({
           papers: filtered,
           totalResults: filtered.length,
+          mailingDate: null,
           loading: false,
           loadingMore: false,
           error: null,
@@ -103,13 +188,15 @@ export function useArxivFeed() {
 
   useEffect(() => {
     void fetchFeed({
+      mode: feedMode,
+      announce: announceFilter,
       search: submittedQuery,
-      cat: category,
+      fields: selectedFields,
       sort: sortBy,
       start: 0,
       append: false,
     });
-  }, [submittedQuery, category, sortBy, fetchFeed]);
+  }, [feedMode, announceFilter, submittedQuery, selectedFields, sortBy, fetchFeed]);
 
   const submitSearch = useCallback(
     (nextQuery?: string) => {
@@ -122,35 +209,57 @@ export function useArxivFeed() {
 
   const refresh = useCallback(() => {
     void fetchFeed({
+      mode: feedMode,
+      announce: announceFilter,
       search: submittedQuery,
-      cat: category,
+      fields: selectedFields,
       sort: sortBy,
       start: 0,
       append: false,
     });
-  }, [fetchFeed, submittedQuery, category, sortBy]);
+  }, [fetchFeed, feedMode, announceFilter, submittedQuery, selectedFields, sortBy]);
 
   const loadMore = useCallback(() => {
-    if (state.loadingMore || state.papers.length >= state.totalResults) return;
+    if (feedMode !== 'archive' || state.loadingMore || state.papers.length >= state.totalResults) {
+      return;
+    }
     void fetchFeed({
+      mode: feedMode,
+      announce: announceFilter,
       search: submittedQuery,
-      cat: category,
+      fields: selectedFields,
       sort: sortBy,
       start: state.papers.length,
       append: true,
     });
-  }, [fetchFeed, submittedQuery, category, sortBy, state.loadingMore, state.papers.length, state.totalResults]);
+  }, [
+    fetchFeed,
+    feedMode,
+    announceFilter,
+    submittedQuery,
+    selectedFields,
+    sortBy,
+    state.loadingMore,
+    state.papers.length,
+    state.totalResults,
+  ]);
 
   return {
+    feedMode,
+    setFeedMode,
+    announceFilter,
+    setAnnounceFilter,
     query,
     setQuery,
     submittedQuery,
-    category,
-    setCategory,
+    selectedFields,
+    setSelectedFields,
+    toggleSingleQuickField,
     sortBy,
     setSortBy,
     papers: state.papers,
     totalResults: state.totalResults,
+    mailingDate: state.mailingDate,
     loading: state.loading,
     loadingMore: state.loadingMore,
     error: state.error,

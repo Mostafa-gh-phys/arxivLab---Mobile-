@@ -1,7 +1,7 @@
 import React from 'react';
 import { Bookmark, Check, Download, FileText, Loader2 } from 'lucide-react';
 import type { ArxivPaper } from '../types/arxiv';
-import { estimateReadingMinutes, formatPaperDate } from '../utils/arxivParser';
+import { estimateReadingMinutes, formatAnnounceLabel, formatPaperDate } from '../utils/arxivParser';
 
 interface PaperCardProps {
   paper: ArxivPaper;
@@ -27,6 +27,7 @@ export const PaperCard: React.FC<PaperCardProps> = ({
   footerExtra,
 }) => {
   const readMinutes = estimateReadingMinutes(paper.summary);
+  const announceLabel = formatAnnounceLabel(paper.announceType);
   const formattedAuthors =
     paper.authors.length > 3
       ? `${paper.authors.slice(0, 3).join(', ')} +${paper.authors.length - 3}`
@@ -40,6 +41,14 @@ export const PaperCard: React.FC<PaperCardProps> = ({
           <span className="font-semibold text-[#B31B1B] dark:text-red-400">
             {paper.primaryCategory}
           </span>
+          {announceLabel && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {announceLabel}
+              </span>
+            </>
+          )}
           <span aria-hidden="true">·</span>
           <span>{formatPaperDate(paper.published)}</span>
           <span aria-hidden="true">·</span>

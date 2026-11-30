@@ -72,15 +72,21 @@ export default function App() {
       <main className="mx-auto max-w-7xl px-4 pt-5 pb-24 sm:px-6 md:pb-12">
         {activeTab === 'discover' && (
           <DiscoverView
+            feedMode={feed.feedMode}
+            onFeedModeChange={feed.setFeedMode}
+            announceFilter={feed.announceFilter}
+            onAnnounceFilterChange={feed.setAnnounceFilter}
             query={feed.query}
             onQueryChange={feed.setQuery}
             onSubmitSearch={feed.submitSearch}
-            category={feed.category}
-            onCategoryChange={feed.setCategory}
+            selectedFields={feed.selectedFields}
+            onApplyFields={feed.setSelectedFields}
+            onToggleQuickField={feed.toggleSingleQuickField}
             sortBy={feed.sortBy}
             onSortByChange={feed.setSortBy}
             papers={feed.papers}
             totalResults={feed.totalResults}
+            mailingDate={feed.mailingDate}
             loading={feed.loading}
             loadingMore={feed.loadingMore}
             source={feed.source}

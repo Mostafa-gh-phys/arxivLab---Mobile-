@@ -1,15 +1,22 @@
-export type ArxivCategory =
-  | 'all'
-  | 'cs.AI'
-  | 'cs.LG'
-  | 'cs.CL'
-  | 'cs.CV'
-  | 'cs.RO'
-  | 'stat.ML'
-  | 'quant-ph'
-  | 'math.OC';
+export type ArxivCategory = 'all' | (string & {});
 
 export type ArxivSortBy = 'submittedDate' | 'lastUpdatedDate' | 'relevance';
+
+export type AnnounceType = 'new' | 'cross' | 'replace' | 'replace-cross';
+
+export type FeedMode = 'mailing' | 'archive';
+
+export interface ArxivFieldOption {
+  code: string;
+  name: string;
+}
+
+export interface ArxivFieldGroup {
+  id: string;
+  label: string;
+  archiveCode: string;
+  fields: ArxivFieldOption[];
+}
 
 export interface ArxivPaper {
   id: string;
@@ -23,6 +30,7 @@ export interface ArxivPaper {
   updated: string;
   pdfUrl: string;
   absUrl: string;
+  announceType?: AnnounceType;
   comment?: string;
   doi?: string;
   journalRef?: string;

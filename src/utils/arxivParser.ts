@@ -1,4 +1,4 @@
-import type { ArxivCategory, ArxivPaper, ArxivSortBy } from '../types/arxiv';
+import type { AnnounceType, ArxivCategory, ArxivPaper, ArxivSortBy } from '../types/arxiv';
 
 export const ARXIV_CATEGORIES: Array<{ id: ArxivCategory; label: string; description: string }> = [
   { id: 'all', label: 'All Fields', description: 'Cross-disciplinary arXiv feed' },
@@ -10,10 +10,14 @@ export const ARXIV_CATEGORIES: Array<{ id: ArxivCategory; label: string; descrip
   { id: 'stat.ML', label: 'stat.ML', description: 'Statistical ML' },
   { id: 'quant-ph', label: 'quant-ph', description: 'Quantum Physics' },
   { id: 'math.OC', label: 'math.OC', description: 'Optimization & Control' },
+  { id: 'eess.SP', label: 'eess.SP', description: 'Signal Processing' },
+  { id: 'q-bio.NC', label: 'q-bio.NC', description: 'Neurons & Cognition' },
+  { id: 'hep-th', label: 'hep-th', description: 'High Energy Physics' },
 ];
 
 export function decodeXmlEntities(text: string): string {
   return text
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -25,13 +29,17 @@ export function decodeXmlEntities(text: string): string {
 }
 
 export function extractTagValue(xml: string, tag: string): string {
-  const regex = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i');
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`, 'i');
   const match = regex.exec(xml);
   return match ? decodeXmlEntities(match[1]) : '';
 }
 
 export function extractArxivId(rawIdUrl: string): { id: string; version: string } {
-  const cleaned = rawIdUrl.trim().replace(/^https?:\/\/arxiv\.org\/abs\//i, '');
+  const cleaned = rawIdUrl
+    .trim()
+    .replace(/^oai:arXiv\.org:/i, '')
+    .replace(/^https?:\/\/arxiv\.org\/abs\//i, '');
   const versionMatch = /^(.*?)(v\d+)$/i.exec(cleaned);
   if (versionMatch) {
     return { id: versionMatch[1], version: versionMatch[2] };
@@ -108,17 +116,104 @@ export function parseArxivAtomFeed(xml: string): {
   };
 }
 
+export function cleanMailingDescription(rawDescription: string): string {
+  return rawDescription
+    .replace(/^arXiv:[^\s]+\s+Announce Type:\s*[^\s]+\s+Abstract:\s*/i, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function parseArxivRssMailing(xml: string): {
+  papers: ArxivPaper[];
+  mailingDate: string | null;
+} {
+  const channelPubDate = extractTagValue(xml, 'pubDate') || null;
+  const itemMatches = xml.match(/<item>([\s\S]*?)<\/item>/gi) || [];
+  const papers: ArxivPaper[] = [];
+  const seenIds = new Set<string>();
+
+  for (const itemXml of itemMatches) {
+    const guid = extractTagValue(itemXml, 'guid');
+    const link = extractTagValue(itemXml, 'link');
+    const rawIdSource = guid || link;
+    if (!rawIdSource) continue;
+
+    const { id, version } = extractArxivId(rawIdSource);
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const title = extractTagValue(itemXml, 'title');
+    const rawDescription = extractTagValue(itemXml, 'description');
+    const summary = cleanMailingDescription(rawDescription);
+
+    const rawAnnounce = extractTagValue(itemXml, 'arxiv:announce_type').toLowerCase();
+    const announceType: AnnounceType =
+      rawAnnounce === 'cross' || rawAnnounce === 'replace' || rawAnnounce === 'replace-cross'
+        ? rawAnnounce
+        : 'new';
+
+    const creatorRaw = extractTagValue(itemXml, 'dc:creator');
+    const authors = creatorRaw
+      ? creatorRaw
+          .split(',')
+          .map((a) => a.trim())
+          .filter(Boolean)
+      : ['Unknown Author'];
+
+    const categoryMatches = [...itemXml.matchAll(/<category>([\s\S]*?)<\/category>/gi)];
+    const categories = Array.from(
+      new Set(categoryMatches.map((m) => decodeXmlEntities(m[1])).filter(Boolean))
+    );
+    const primaryCategory = categories[0] || 'cs.AI';
+
+    const pubDateRaw = extractTagValue(itemXml, 'pubDate') || channelPubDate || new Date().toISOString();
+    const parsedDate = new Date(pubDateRaw);
+    const published = Number.isNaN(parsedDate.getTime())
+      ? new Date().toISOString()
+      : parsedDate.toISOString();
+
+    papers.push({
+      id,
+      version,
+      title,
+      summary,
+      authors,
+      primaryCategory,
+      categories: categories.length > 0 ? categories : [primaryCategory],
+      published,
+      updated: published,
+      pdfUrl: `https://arxiv.org/pdf/${id}.pdf`,
+      absUrl: link || `https://arxiv.org/abs/${id}`,
+      announceType,
+    });
+  }
+
+  return {
+    papers,
+    mailingDate: channelPubDate,
+  };
+}
+
 export function buildArxivQuery(options: {
   query?: string;
   category?: ArxivCategory;
+  fields?: string[];
   author?: string;
 }): string {
   const clauses: string[] = [];
   const trimmedQuery = (options.query || '').trim();
   const trimmedAuthor = (options.author || '').trim();
+  const fieldList = (options.fields || []).map((f) => f.trim()).filter(Boolean);
   const category = options.category && options.category !== 'all' ? options.category : null;
 
-  if (category) {
+  if (fieldList.length > 0) {
+    if (fieldList.length === 1) {
+      clauses.push(`cat:${fieldList[0]}`);
+    } else {
+      clauses.push(`(${fieldList.map((f) => `cat:${f}`).join(' OR ')})`);
+    }
+  } else if (category) {
     clauses.push(`cat:${category}`);
   }
 
@@ -128,7 +223,6 @@ export function buildArxivQuery(options: {
   }
 
   if (trimmedQuery) {
-    // Support explicit field queries like ti:, au:, cat:, or plain keyword terms
     if (/\b(ti|au|abs|cat|all):/i.test(trimmedQuery)) {
       clauses.push(`(${trimmedQuery})`);
     } else {
@@ -143,7 +237,7 @@ export function buildArxivQuery(options: {
   }
 
   if (clauses.length === 0) {
-    return 'cat:cs.AI OR cat:cs.LG OR cat:cs.CL';
+    return 'cat:cs.AI OR cat:cs.LG OR cat:cs.CL OR cat:quant-ph OR cat:math.OC OR cat:stat.ML';
   }
 
   return clauses.join(' AND ');
@@ -152,6 +246,7 @@ export function buildArxivQuery(options: {
 export function buildArxivApiUrl(params: {
   query?: string;
   category?: ArxivCategory;
+  fields?: string[];
   author?: string;
   start?: number;
   maxResults?: number;
@@ -161,6 +256,7 @@ export function buildArxivApiUrl(params: {
   const searchQuery = buildArxivQuery({
     query: params.query,
     category: params.category,
+    fields: params.fields,
     author: params.author,
   });
 
@@ -211,6 +307,15 @@ export function formatPaperDate(isoDate: string): string {
     day: 'numeric',
     year: 'numeric',
   });
+}
+
+export function formatAnnounceLabel(announceType?: AnnounceType): string | null {
+  if (!announceType) return null;
+  if (announceType === 'new') return 'New Mailing';
+  if (announceType === 'cross') return 'Cross-list';
+  if (announceType === 'replace') return 'Replaced';
+  if (announceType === 'replace-cross') return 'Replaced Cross-list';
+  return null;
 }
 
 export function formatBytes(bytes: number): string {
@@ -271,10 +376,11 @@ export const SEED_PAPERS: ArxivPaper[] = [
     authors: ['Elena Vance', 'Kenji Takahashi', 'Soraia Mendes'],
     primaryCategory: 'cs.LG',
     categories: ['cs.LG', 'cs.AI', 'cs.CL'],
-    published: '2026-11-28T16:40:00Z',
-    updated: '2026-11-28T16:40:00Z',
+    published: '2026-11-30T00:00:00Z',
+    updated: '2026-11-30T00:00:00Z',
     pdfUrl: 'https://arxiv.org/pdf/2611.04192.pdf',
     absUrl: 'https://arxiv.org/abs/2611.04192',
+    announceType: 'new',
     comment: '14 pages, 6 figures, mobile NPU benchmarks included',
   },
   {
@@ -286,10 +392,11 @@ export const SEED_PAPERS: ArxivPaper[] = [
     authors: ['Marcus Lindqvist', 'Priya Nair', 'David Okafor'],
     primaryCategory: 'cs.AI',
     categories: ['cs.AI', 'cs.CL'],
-    published: '2026-11-27T11:15:00Z',
-    updated: '2026-11-29T09:05:00Z',
+    published: '2026-11-30T00:00:00Z',
+    updated: '2026-11-30T00:00:00Z',
     pdfUrl: 'https://arxiv.org/pdf/2611.03981.pdf',
     absUrl: 'https://arxiv.org/abs/2611.03981',
+    announceType: 'replace',
     comment: 'Accepted to NeurIPS Workshop on Reliable Agents',
   },
   {
@@ -301,10 +408,11 @@ export const SEED_PAPERS: ArxivPaper[] = [
     authors: ['Hana Kováčová', 'Lucas Moreau', 'Wei-Lin Chen'],
     primaryCategory: 'cs.CV',
     categories: ['cs.CV', 'cs.LG'],
-    published: '2026-11-26T18:00:00Z',
-    updated: '2026-11-26T18:00:00Z',
+    published: '2026-11-30T00:00:00Z',
+    updated: '2026-11-30T00:00:00Z',
     pdfUrl: 'https://arxiv.org/pdf/2611.03510.pdf',
     absUrl: 'https://arxiv.org/abs/2611.03510',
+    announceType: 'new',
   },
   {
     id: '2611.03104',
@@ -315,10 +423,11 @@ export const SEED_PAPERS: ArxivPaper[] = [
     authors: ['Mateo Alvarez', 'Aisha Bello', 'Jonas Richter'],
     primaryCategory: 'cs.RO',
     categories: ['cs.RO', 'cs.CV', 'cs.AI'],
-    published: '2026-11-25T14:22:00Z',
-    updated: '2026-11-25T14:22:00Z',
+    published: '2026-11-29T14:22:00Z',
+    updated: '2026-11-29T14:22:00Z',
     pdfUrl: 'https://arxiv.org/pdf/2611.03104.pdf',
     absUrl: 'https://arxiv.org/abs/2611.03104',
+    announceType: 'cross',
     comment: 'Project page and hardware CAD files released',
   },
   {
@@ -330,10 +439,11 @@ export const SEED_PAPERS: ArxivPaper[] = [
     authors: ['Claire Dubois', 'Arjun Subramanian'],
     primaryCategory: 'quant-ph',
     categories: ['quant-ph', 'math.OC'],
-    published: '2026-11-24T09:50:00Z',
-    updated: '2026-11-24T09:50:00Z',
+    published: '2026-11-29T09:50:00Z',
+    updated: '2026-11-29T09:50:00Z',
     pdfUrl: 'https://arxiv.org/pdf/2611.02890.pdf',
     absUrl: 'https://arxiv.org/abs/2611.02890',
+    announceType: 'new',
   },
   {
     id: '2611.02411',
@@ -344,9 +454,10 @@ export const SEED_PAPERS: ArxivPaper[] = [
     authors: ['Nadia Al-Mansoor', 'Thomas Berger', 'Rohan Kulkarni'],
     primaryCategory: 'stat.ML',
     categories: ['stat.ML', 'cs.LG', 'math.OC'],
-    published: '2026-11-22T15:10:00Z',
-    updated: '2026-11-27T12:00:00Z',
+    published: '2026-11-28T15:10:00Z',
+    updated: '2026-11-28T15:10:00Z',
     pdfUrl: 'https://arxiv.org/pdf/2611.02411.pdf',
     absUrl: 'https://arxiv.org/abs/2611.02411',
+    announceType: 'replace',
   },
 ];

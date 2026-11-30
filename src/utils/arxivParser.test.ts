@@ -5,6 +5,7 @@ import {
   extractArxivId,
   formatBibTeX,
   parseArxivAtomFeed,
+  parseArxivRssMailing,
   SEED_PAPERS,
 } from './arxivParser';
 
@@ -25,6 +26,34 @@ const SAMPLE_ATOM_XML = `<?xml version="1.0" encoding="UTF-8"?>
     <link title="pdf" href="http://arxiv.org/pdf/2611.09999v2" type="application/pdf"/>
   </entry>
 </feed>`;
+
+const SAMPLE_RSS_MAILING_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>cs.AI updates on arXiv.org</title>
+    <pubDate>Mon, 30 Nov 2026 00:00:00 -0500</pubDate>
+    <item>
+      <title>CardioJEPA: Holistic Cardiac Representations</title>
+      <link>https://arxiv.org/abs/2611.34961</link>
+      <description>arXiv:2611.34961v1 Announce Type: new Abstract: Predictive alignment for ECG representations.</description>
+      <guid isPermaLink="false">oai:arXiv.org:2611.34961v1</guid>
+      <category>cs.LG</category>
+      <category>cs.AI</category>
+      <pubDate>Mon, 30 Nov 2026 00:00:00 -0500</pubDate>
+      <arxiv:announce_type>new</arxiv:announce_type>
+      <dc:creator>Daniel Uyterlinde, Laura Alvarez-Florez</dc:creator>
+    </item>
+    <item>
+      <title>Cross-Modal Policy Priors</title>
+      <link>https://arxiv.org/abs/2611.34999</link>
+      <description>arXiv:2611.34999v1 Announce Type: cross Abstract: Robotic grasp transfer across domains.</description>
+      <guid isPermaLink="false">oai:arXiv.org:2611.34999v1</guid>
+      <category>cs.RO</category>
+      <arxiv:announce_type>cross</arxiv:announce_type>
+      <dc:creator>Mateo Alvarez</dc:creator>
+    </item>
+  </channel>
+</rss>`;
 
 test('extractArxivId extracts id and version cleanly', () => {
   assert.deepEqual(extractArxivId('http://arxiv.org/abs/2611.09999v2'), {
@@ -51,13 +80,30 @@ test('parseArxivAtomFeed parses entries, authors, categories, and PDF links', ()
   assert.equal(paper.pdfUrl, 'https://arxiv.org/pdf/2611.09999v2');
 });
 
-test('buildArxivQuery constructs valid query with category, author, and terms', () => {
+test('parseArxivRssMailing parses daily mailing items with announce types and clean abstracts', () => {
+  const result = parseArxivRssMailing(SAMPLE_RSS_MAILING_XML);
+  assert.equal(result.mailingDate, 'Mon, 30 Nov 2026 00:00:00 -0500');
+  assert.equal(result.papers.length, 2);
+  assert.equal(result.papers[0].id, '2611.34961');
+  assert.equal(result.papers[0].announceType, 'new');
+  assert.equal(result.papers[0].summary, 'Predictive alignment for ECG representations.');
+  assert.deepEqual(result.papers[0].authors, ['Daniel Uyterlinde', 'Laura Alvarez-Florez']);
+  assert.equal(result.papers[1].announceType, 'cross');
+});
+
+test('buildArxivQuery constructs valid query with multi-field selection, author, and terms', () => {
   const q = buildArxivQuery({
     query: 'sparse attention',
     category: 'cs.LG',
     author: 'Elena Vance',
   });
   assert.equal(q, 'cat:cs.LG AND au:"Elena Vance" AND (all:sparse AND all:attention)');
+
+  const multiFieldQ = buildArxivQuery({
+    fields: ['cs.AI', 'quant-ph'],
+    query: 'routing',
+  });
+  assert.equal(multiFieldQ, '(cat:cs.AI OR cat:quant-ph) AND (all:routing)');
 });
 
 test('formatBibTeX produces well-formed article entry', () => {

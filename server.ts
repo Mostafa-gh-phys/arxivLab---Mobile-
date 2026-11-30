@@ -7,8 +7,10 @@ import {
   buildArxivApiUrl,
   decodeXmlEntities,
   parseArxivAtomFeed,
+  parseArxivRssMailing,
   SEED_PAPERS,
 } from './src/utils/arxivParser.ts';
+import { ALL_ARCHIVE_RSS_CODES } from './src/utils/arxivTaxonomy.ts';
 import type { ArxivCategory, ArxivPaper, ArxivSortBy } from './src/types/arxiv.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -28,16 +30,32 @@ function readVersionJson() {
   }
 }
 
+function parseFieldsParam(raw: unknown): string[] {
+  if (typeof raw !== 'string') return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^[a-z\-]+(\.[a-z\-]+)?$/i.test(s) && s !== 'all')
+    .slice(0, 20);
+}
+
 function filterSeedPapers(params: {
   query: string;
   category: ArxivCategory;
+  fields?: string[];
   author: string;
 }): ArxivPaper[] {
   const q = params.query.trim().toLowerCase();
   const a = params.author.trim().toLowerCase();
+  const fields = params.fields || [];
 
   return SEED_PAPERS.filter((paper) => {
-    if (params.category !== 'all') {
+    if (fields.length > 0) {
+      const matchesField = fields.some(
+        (f) => paper.primaryCategory === f || paper.categories.includes(f)
+      );
+      if (!matchesField) return false;
+    } else if (params.category !== 'all') {
       const hasCat =
         paper.primaryCategory === params.category || paper.categories.includes(params.category);
       if (!hasCat) return false;
@@ -100,6 +118,7 @@ async function createServer() {
     const category = (typeof req.query.category === 'string'
       ? req.query.category
       : 'all') as ArxivCategory;
+    const fields = parseFieldsParam(req.query.fields);
     const author = typeof req.query.author === 'string' ? req.query.author.slice(0, 120) : '';
     const start = Number.parseInt(String(req.query.start || '0'), 10) || 0;
     const maxResults = Number.parseInt(String(req.query.maxResults || '20'), 10) || 20;
@@ -113,6 +132,7 @@ async function createServer() {
     const apiUrl = buildArxivApiUrl({
       query,
       category,
+      fields,
       author,
       start,
       maxResults,
@@ -145,7 +165,7 @@ async function createServer() {
         source: 'live',
       });
     } catch (error) {
-      const fallback = filterSeedPapers({ query, category, author });
+      const fallback = filterSeedPapers({ query, category, fields, author });
       res.json({
         papers: fallback,
         totalResults: fallback.length,
@@ -154,6 +174,96 @@ async function createServer() {
           error instanceof Error
             ? `Showing curated offline papers (${error.message})`
             : 'Showing curated offline papers',
+      });
+    }
+  });
+
+  app.get('/api/arxiv/mailing', async (req, res) => {
+    const fields = parseFieldsParam(req.query.fields);
+    const query = typeof req.query.query === 'string' ? req.query.query.slice(0, 200).trim().toLowerCase() : '';
+    const announceFilter =
+      typeof req.query.announceType === 'string' ? req.query.announceType.trim().toLowerCase() : 'all';
+
+    // When "All Fields" is active (no specific fields selected), query major arXiv archives
+    const rssTargets = fields.length > 0 ? fields.slice(0, 12) : ALL_ARCHIVE_RSS_CODES;
+    const rssUrl = `https://rss.arxiv.org/rss/${rssTargets.join('+')}`;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 9000);
+      const upstream = await fetch(rssUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'arxivLab-Mobile/1.0 (mailto:research@arxivlab.local)',
+          Accept: 'application/rss+xml, application/xml, text/xml',
+        },
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        throw new Error(`arXiv RSS responded with ${upstream.status}`);
+      }
+
+      const xml = await upstream.text();
+      const parsed = parseArxivRssMailing(xml);
+      let papers = parsed.papers;
+
+      // On weekends/holidays when RSS mailing is empty, fetch latest submissions via Atom
+      if (papers.length === 0) {
+        const fallbackUrl = buildArxivApiUrl({
+          fields: fields.length > 0 ? fields : undefined,
+          maxResults: 30,
+          sortBy: 'submittedDate',
+          sortOrder: 'descending',
+        });
+        const atomRes = await fetch(fallbackUrl, {
+          headers: { 'User-Agent': 'arxivLab-Mobile/1.0' },
+        });
+        if (atomRes.ok) {
+          const atomXml = await atomRes.text();
+          papers = parseArxivAtomFeed(atomXml).papers.map((p) => ({
+            ...p,
+            announceType: 'new',
+          }));
+        }
+      }
+
+      if (announceFilter !== 'all') {
+        papers = papers.filter((p) =>
+          announceFilter === 'replace'
+            ? p.announceType === 'replace' || p.announceType === 'replace-cross'
+            : p.announceType === announceFilter
+        );
+      }
+
+      if (query) {
+        const terms = query.split(/\s+/).filter(Boolean);
+        papers = papers.filter((p) => {
+          const hay = `${p.title} ${p.summary} ${p.authors.join(' ')} ${p.id}`.toLowerCase();
+          return terms.every((t) => hay.includes(t));
+        });
+      }
+
+      res.json({
+        papers: papers.slice(0, 60),
+        totalResults: papers.length,
+        mailingDate: parsed.mailingDate,
+        source: 'live',
+      });
+    } catch (error) {
+      let fallback = filterSeedPapers({ query, category: 'all', fields, author: '' });
+      if (announceFilter !== 'all') {
+        fallback = fallback.filter((p) => p.announceType === announceFilter);
+      }
+      res.json({
+        papers: fallback,
+        totalResults: fallback.length,
+        mailingDate: null,
+        source: 'offline-archive',
+        notice:
+          error instanceof Error
+            ? `Showing offline mailing archive (${error.message})`
+            : 'Showing offline mailing archive',
       });
     }
   });

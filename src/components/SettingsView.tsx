@@ -151,9 +151,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
           <p>
             Push to <span className="font-mono-code">main</span>, push a tag like{' '}
-            <span className="font-mono-code">v1.0.1</span>, or trigger{' '}
-            <span className="font-mono-code">Build Android Installer (APK)</span> manually in GitHub
-            Actions with patch/minor/major version bump to download the signed or debug APK.
+            <span className="font-mono-code">v1.0.1</span>, or click{' '}
+            <span className="font-mono-code">Run workflow</span> in GitHub Actions to generate a
+            versioned Android <span className="font-mono-code">.apk</span> installer automatically.
           </p>
         </div>
       </div>

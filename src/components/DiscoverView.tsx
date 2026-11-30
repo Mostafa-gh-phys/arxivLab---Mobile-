@@ -1,25 +1,32 @@
-import React from 'react';
-import { RefreshCw, Search, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import type {
-  ArxivCategory,
   ArxivPaper,
   ArxivSortBy,
+  FeedMode,
   OfflinePaper,
   PaperBookmark,
 } from '../types/arxiv';
 import { ARXIV_CATEGORIES } from '../utils/arxivParser';
+import { FieldSelectorModal } from './FieldSelectorModal';
 import { PaperCard } from './PaperCard';
 
 interface DiscoverViewProps {
+  feedMode: FeedMode;
+  onFeedModeChange: (mode: FeedMode) => void;
+  announceFilter: 'all' | 'new' | 'cross' | 'replace';
+  onAnnounceFilterChange: (val: 'all' | 'new' | 'cross' | 'replace') => void;
   query: string;
   onQueryChange: (val: string) => void;
   onSubmitSearch: (val?: string) => void;
-  category: ArxivCategory;
-  onCategoryChange: (cat: ArxivCategory) => void;
+  selectedFields: string[];
+  onApplyFields: (fields: string[]) => void;
+  onToggleQuickField: (code: string) => void;
   sortBy: ArxivSortBy;
   onSortByChange: (sort: ArxivSortBy) => void;
   papers: ArxivPaper[];
   totalResults: number;
+  mailingDate: string | null;
   loading: boolean;
   loadingMore: boolean;
   source: 'live' | 'offline-archive';
@@ -35,15 +42,21 @@ interface DiscoverViewProps {
 }
 
 export const DiscoverView: React.FC<DiscoverViewProps> = ({
+  feedMode,
+  onFeedModeChange,
+  announceFilter,
+  onAnnounceFilterChange,
   query,
   onQueryChange,
   onSubmitSearch,
-  category,
-  onCategoryChange,
+  selectedFields,
+  onApplyFields,
+  onToggleQuickField,
   sortBy,
   onSortByChange,
   papers,
   totalResults,
+  mailingDate,
   loading,
   loadingMore,
   source,
@@ -57,23 +70,73 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onToggleBookmark,
   onSaveOffline,
 }) => {
+  const [isFieldModalOpen, setIsFieldModalOpen] = useState(false);
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onSubmitSearch();
   };
 
+  const fieldsSummaryLabel =
+    selectedFields.length === 0
+      ? 'Fields: All'
+      : selectedFields.length === 1
+      ? `Field: ${selectedFields[0]}`
+      : `Fields: ${selectedFields[0]} +${selectedFields.length - 1}`;
+
+  const extraSelectedFields = selectedFields.filter(
+    (code) => !ARXIV_CATEGORIES.some((c) => c.id === code)
+  );
+
   return (
     <section aria-label="Discover arXiv papers" className="space-y-5">
-      {/* Search & Controls Header */}
+      {/* Mode Switch + Search Header */}
       <div className="space-y-3">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Research Feed
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">
-              Search live arXiv preprints, bookmark to collections, and cache for offline reading.
-            </p>
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-4">
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                {feedMode === 'mailing' ? 'New Mailing' : 'Archive Search'}
+              </h2>
+              <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-400">
+                {feedMode === 'mailing'
+                  ? 'Daily newly announced, cross-listed, and replaced arXiv articles.'
+                  : 'Search full arXiv history across every subject archive.'}
+              </p>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Feed mode"
+              className="inline-flex rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-[#131922] self-start shrink-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={feedMode === 'mailing'}
+                onClick={() => onFeedModeChange('mailing')}
+                className={`min-h-[38px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  feedMode === 'mailing'
+                    ? 'bg-[#B31B1B] text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                New Mailing
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={feedMode === 'archive'}
+                onClick={() => onFeedModeChange('archive')}
+                className={`min-h-[38px] rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  feedMode === 'archive'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Search Archive
+              </button>
+            </div>
           </div>
 
           <form
@@ -117,47 +180,107 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           </form>
         </div>
 
-        {/* Category Filter Strip + Sort */}
+        {/* All Fields Selector + Quick Category Strip + Sort / Announce Filter */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div
-            role="group"
-            aria-label="Filter by arXiv category"
-            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0"
-          >
-            {ARXIV_CATEGORIES.map((cat) => {
-              const active = category === cat.id;
-              return (
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setIsFieldModalOpen(true)}
+              aria-label="Choose arXiv subject fields"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#B31B1B]/40 bg-[#B31B1B]/10 px-3 text-xs font-semibold text-[#B31B1B] transition-colors hover:bg-[#B31B1B]/15 dark:border-red-400/40 dark:bg-red-500/15 dark:text-red-300 whitespace-nowrap shrink-0"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{fieldsSummaryLabel}</span>
+            </button>
+
+            <div
+              role="group"
+              aria-label="Quick arXiv field filters"
+              className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0"
+            >
+              <button
+                type="button"
+                onClick={() => onToggleQuickField('all')}
+                aria-pressed={selectedFields.length === 0}
+                className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  selectedFields.length === 0
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                All Fields
+              </button>
+
+              {extraSelectedFields.map((code) => (
                 <button
-                  key={cat.id}
+                  key={code}
                   type="button"
-                  onClick={() => onCategoryChange(cat.id)}
-                  aria-pressed={active}
-                  className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-slate-800'
-                  }`}
+                  onClick={() => onToggleQuickField(code)}
+                  aria-pressed
+                  className="min-h-[40px] rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white dark:bg-slate-100 dark:text-slate-900 whitespace-nowrap shrink-0"
                 >
-                  {cat.label}
+                  {code}
                 </button>
-              );
-            })}
+              ))}
+
+              {ARXIV_CATEGORIES.filter((cat) => cat.id !== 'all').map((cat) => {
+                const active = selectedFields.includes(cat.id);
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => onToggleQuickField(cat.id)}
+                    aria-pressed={active}
+                    className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <label htmlFor="arxiv-sort-select" className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Sort
-            </label>
-            <select
-              id="arxiv-sort-select"
-              value={sortBy}
-              onChange={(e) => onSortByChange(e.target.value as ArxivSortBy)}
-              className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-[#B31B1B] focus:outline-none dark:border-slate-800 dark:bg-[#131922] dark:text-slate-200"
-            >
-              <option value="submittedDate">Newest Submitted</option>
-              <option value="lastUpdatedDate">Recently Updated</option>
-              <option value="relevance">Relevance</option>
-            </select>
+            {feedMode === 'mailing' ? (
+              <>
+                <label htmlFor="mailing-type-select" className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Type
+                </label>
+                <select
+                  id="mailing-type-select"
+                  value={announceFilter}
+                  onChange={(e) =>
+                    onAnnounceFilterChange(e.target.value as 'all' | 'new' | 'cross' | 'replace')
+                  }
+                  className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-[#B31B1B] focus:outline-none dark:border-slate-800 dark:bg-[#131922] dark:text-slate-200"
+                >
+                  <option value="all">All Mailing</option>
+                  <option value="new">New Only</option>
+                  <option value="cross">Cross-listed</option>
+                  <option value="replace">Replaced</option>
+                </select>
+              </>
+            ) : (
+              <>
+                <label htmlFor="arxiv-sort-select" className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Sort
+                </label>
+                <select
+                  id="arxiv-sort-select"
+                  value={sortBy}
+                  onChange={(e) => onSortByChange(e.target.value as ArxivSortBy)}
+                  className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-[#B31B1B] focus:outline-none dark:border-slate-800 dark:bg-[#131922] dark:text-slate-200"
+                >
+                  <option value="submittedDate">Newest Submitted</option>
+                  <option value="lastUpdatedDate">Recently Updated</option>
+                  <option value="relevance">Relevance</option>
+                </select>
+              </>
+            )}
 
             <button
               type="button"
@@ -180,11 +303,18 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
       {/* Results count */}
       {!loading && (
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
           <span className="tabular-nums">
             Showing {papers.length} of {totalResults.toLocaleString()} papers
             {' · '}
-            {source === 'live' ? 'Live arXiv Feed' : 'Cached Archive'}
+            {feedMode === 'mailing'
+              ? source === 'live'
+                ? 'Daily arXiv Mailing'
+                : 'Offline Mailing Archive'
+              : source === 'live'
+              ? 'Live arXiv Archive'
+              : 'Cached Archive'}
+            {mailingDate ? ` · ${mailingDate}` : ''}
           </span>
         </div>
       )}
@@ -214,12 +344,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             No matching papers found
           </h3>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Try clearing filters or searching with broader keywords.
+            Try resetting fields to All Fields or switching between New Mailing and Search Archive.
           </p>
           <button
             type="button"
             onClick={() => {
-              onCategoryChange('all');
+              onApplyFields([]);
+              onAnnounceFilterChange('all');
               onSubmitSearch('');
             }}
             className="mt-4 min-h-[44px] rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900"
@@ -245,7 +376,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             ))}
           </div>
 
-          {papers.length < totalResults && (
+          {feedMode === 'archive' && papers.length < totalResults && (
             <div className="flex justify-center pt-2">
               <button
                 type="button"
@@ -259,6 +390,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           )}
         </>
       )}
+
+      <FieldSelectorModal
+        isOpen={isFieldModalOpen}
+        selectedFields={selectedFields}
+        onApply={onApplyFields}
+        onClose={() => setIsFieldModalOpen(false)}
+      />
     </section>
   );
 };
