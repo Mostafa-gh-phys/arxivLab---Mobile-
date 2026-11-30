@@ -1,0 +1,6 @@
+{
+  "name": "arxivLab Mobile",
+  "description": "Mobile-optimized research paper reader for arXiv with bookmarking, offline reading, custom search alerts, and GitHub Actions Android APK workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

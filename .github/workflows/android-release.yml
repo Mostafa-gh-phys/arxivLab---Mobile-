@@ -1,0 +1,167 @@
+name: Build Android Installer (APK)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump before build'
+        required: false
+        default: 'none'
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
+      release_type:
+        description: 'APK build variant'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - debug
+          - release
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build & Version Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies & Capacitor Android toolchain
+        run: |
+          npm ci
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+
+      - name: Compute & sync version numbering
+        id: version
+        run: |
+          BUMP="${{ github.event.inputs.bump || 'none' }}"
+          node scripts/sync-version.mjs --bump="$BUMP" --build="${{ github.run_number }}"
+          VERSION_NAME=$(node -p "require('./version.json').versionName")
+          VERSION_CODE=$(node -p "require('./version.json').versionCode")
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag_name=v${VERSION_NAME}-b${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Vite web bundle
+        run: |
+          npm run build
+
+      - name: Initialize & sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          node scripts/sync-version.mjs --build="${{ github.run_number }}"
+
+      - name: Configure Android permissions & cleartext/network settings
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST"; then
+            sed -i 's/<uses-permission android:name="android.permission.INTERNET" \/>/<uses-permission android:name="android.permission.INTERNET" \/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>/' "$MANIFEST"
+          fi
+
+      - name: Build Debug APK
+        if: ${{ github.event.inputs.release_type != 'release' }}
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Build Release APK
+        if: ${{ github.event.inputs.release_type != 'debug' }}
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Sign Release APK (if keystore secrets are configured)
+        if: ${{ github.event.inputs.release_type != 'debug' && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          "$APKSIGNER" sign \
+            --ks release.keystore \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --out "android/app/build/outputs/apk/release/app-release-signed.apk" \
+            "android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          rm -f release.keystore
+
+      - name: Package versioned APK installers
+        run: |
+          mkdir -p release-apks
+          VNAME="${{ steps.version.outputs.version_name }}"
+          VCODE="${{ steps.version.outputs.version_code }}"
+
+          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp "android/app/build/outputs/apk/debug/app-debug.apk" \
+               "release-apks/arxivLab-v${VNAME}-b${VCODE}-debug.apk"
+          fi
+
+          if [ -f "android/app/build/outputs/apk/release/app-release-signed.apk" ]; then
+            cp "android/app/build/outputs/apk/release/app-release-signed.apk" \
+               "release-apks/arxivLab-v${VNAME}-b${VCODE}-release-signed.apk"
+          elif [ -f "android/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            cp "android/app/build/outputs/apk/release/app-release-unsigned.apk" \
+               "release-apks/arxivLab-v${VNAME}-b${VCODE}-release-unsigned.apk"
+          fi
+
+          ls -lh release-apks/
+
+      - name: Upload APK Installer Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arxivLab-android-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.version_code }}
+          path: release-apks/*.apk
+          retention-days: 30
+
+      - name: Create GitHub Release with APK Installer
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: "arxivLab Mobile v${{ steps.version.outputs.version_name }} (Build ${{ steps.version.outputs.version_code }})"
+          body: |
+            Automated Android APK installer build for **arxivLab Mobile**.
+            - **Version Name**: `${{ steps.version.outputs.version_name }}`
+            - **Version Code**: `${{ steps.version.outputs.version_code }}`
+            - **App ID**: `com.arxivlab.mobile`
+          files: release-apks/*.apk
+          draft: false
+          prerelease: false
