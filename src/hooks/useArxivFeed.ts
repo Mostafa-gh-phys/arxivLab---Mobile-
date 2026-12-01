@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
-  AnnounceType,
   ArxivPaper,
   ArxivSortBy,
   FeedMode,
 } from '../types/arxiv';
-import { SEED_PAPERS } from '../utils/arxivParser';
+import { fetchArxivMailing, fetchArxivSearch, filterOfflinePapers } from '../utils/arxivClient';
 
 const SELECTED_FIELDS_KEY = 'arxivlab_selected_fields_v1';
 
@@ -93,20 +92,11 @@ export function useArxivFeed() {
 
       try {
         if (opts.mode === 'mailing') {
-          const params = new URLSearchParams({
-            fields: opts.fields.join(','),
+          const data = await fetchArxivMailing({
+            fields: opts.fields,
             query: opts.search,
             announceType: opts.announce,
           });
-          const res = await fetch(`/api/arxiv/mailing?${params.toString()}`);
-          if (!res.ok) throw new Error(`Mailing request failed (${res.status})`);
-          const data = (await res.json()) as {
-            papers: ArxivPaper[];
-            totalResults: number;
-            mailingDate: string | null;
-            source: 'live' | 'offline-archive';
-            notice?: string;
-          };
 
           setState({
             papers: data.papers,
@@ -121,26 +111,15 @@ export function useArxivFeed() {
           return;
         }
 
-        const params = new URLSearchParams({
+        const data = await fetchArxivSearch({
           query: opts.search,
-          fields: opts.fields.join(','),
+          fields: opts.fields,
           category: opts.fields.length === 1 ? opts.fields[0] : 'all',
           sortBy: opts.sort,
           sortOrder: 'descending',
-          start: String(opts.start),
-          maxResults: '18',
+          start: opts.start,
+          maxResults: 18,
         });
-
-        const res = await fetch(`/api/arxiv?${params.toString()}`);
-        if (!res.ok) {
-          throw new Error(`Request failed (${res.status})`);
-        }
-        const data = (await res.json()) as {
-          papers: ArxivPaper[];
-          totalResults: number;
-          source: 'live' | 'offline-archive';
-          notice?: string;
-        };
 
         setState((prev) => ({
           papers: opts.append ? [...prev.papers, ...data.papers] : data.papers,
@@ -153,22 +132,10 @@ export function useArxivFeed() {
           notice: data.notice || null,
         }));
       } catch {
-        const q = opts.search.trim().toLowerCase();
-        const filtered = SEED_PAPERS.filter((paper) => {
-          if (opts.fields.length > 0) {
-            const matchesField = opts.fields.some(
-              (f) => paper.primaryCategory === f || paper.categories.includes(f)
-            );
-            if (!matchesField) return false;
-          }
-          if (opts.mode === 'mailing' && opts.announce !== 'all') {
-            if (paper.announceType !== (opts.announce as AnnounceType)) return false;
-          }
-          if (q) {
-            const hay = `${paper.title} ${paper.summary} ${paper.authors.join(' ')} ${paper.id}`.toLowerCase();
-            return q.split(/\s+/).every((t) => hay.includes(t));
-          }
-          return true;
+        const filtered = filterOfflinePapers({
+          query: opts.search,
+          fields: opts.fields,
+          announceType: opts.mode === 'mailing' ? opts.announce : 'all',
         });
 
         setState({

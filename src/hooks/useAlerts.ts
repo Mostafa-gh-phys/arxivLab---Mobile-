@@ -5,6 +5,7 @@ import {
   getTotalUnreadAlertCount,
   markAlertAsRead,
 } from '../utils/alertsEngine';
+import { fetchArxivSearch } from '../utils/arxivClient';
 import { SEED_PAPERS } from '../utils/arxivParser';
 import {
   deleteSearchAlertRecord,
@@ -96,19 +97,15 @@ export function useAlerts() {
     try {
       let candidates: ArxivPaper[] = [];
       try {
-        const params = new URLSearchParams({
+        const data = await fetchArxivSearch({
           query: alert.query,
           category: alert.category,
           author: alert.authorFilter,
           sortBy: 'submittedDate',
           sortOrder: 'descending',
-          maxResults: '15',
+          maxResults: 15,
         });
-        const res = await fetch(`/api/arxiv?${params.toString()}`);
-        if (res.ok) {
-          const data = (await res.json()) as { papers: ArxivPaper[] };
-          candidates = data.papers;
-        }
+        candidates = data.papers;
       } catch {
         candidates = SEED_PAPERS;
       }

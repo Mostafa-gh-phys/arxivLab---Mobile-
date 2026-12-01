@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildArxivQuery,
+  extractArxivHtmlSections,
   extractArxivId,
   formatBibTeX,
   parseArxivAtomFeed,
   parseArxivRssMailing,
   SEED_PAPERS,
 } from './arxivParser';
+import { filterOfflinePapers } from './arxivClient';
 
 const SAMPLE_ATOM_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom">
@@ -111,4 +113,26 @@ test('formatBibTeX produces well-formed article entry', () => {
   assert.match(bib, /@article\{vance2026sparse,/);
   assert.match(bib, /eprint=\{2611\.04192\}/);
   assert.match(bib, /primaryClass=\{cs\.LG\}/);
+});
+
+test('extractArxivHtmlSections extracts structured LaTeXML sections', () => {
+  const html = `
+    <section class="ltx_section">
+      <h2>1 Introduction</h2>
+      <p class="ltx_p">Transformers on mobile devices face strict memory bandwidth budgets across long prompts.</p>
+    </section>
+  `;
+  const sections = extractArxivHtmlSections(html);
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].heading, '1 Introduction');
+  assert.match(sections[0].body, /strict memory bandwidth budgets/);
+});
+
+test('filterOfflinePapers filters by fields, announceType, and query', () => {
+  const quantum = filterOfflinePapers({ fields: ['quant-ph'] });
+  assert.equal(quantum.length, 1);
+  assert.equal(quantum[0].id, '2611.02890');
+
+  const newOnly = filterOfflinePapers({ announceType: 'new', query: 'mobile' });
+  assert.equal(newOnly.length, 2);
 });

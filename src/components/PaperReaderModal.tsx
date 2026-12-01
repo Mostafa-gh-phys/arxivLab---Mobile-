@@ -20,10 +20,10 @@ import type {
   ReaderSurfaceTheme,
   ReadingCollection,
 } from '../types/arxiv';
+import { getPdfDownloadHref } from '../utils/arxivClient';
 import {
   buildStructuredOfflineSections,
   formatBibTeX,
-  formatBytes,
   formatPaperDate,
 } from '../utils/arxivParser';
 
@@ -119,7 +119,9 @@ export const PaperReaderModal: React.FC<PaperReaderModalProps> = ({
       }
     }
     const a = document.createElement('a');
-    a.href = `/api/arxiv/pdf/${encodeURIComponent(paper.id)}`;
+    a.href = getPdfDownloadHref(paper);
+    a.target = '_blank';
+    a.rel = 'noreferrer';
     a.download = `${paper.id}.pdf`;
     a.click();
   };

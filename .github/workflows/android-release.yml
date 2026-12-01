@@ -5,7 +5,7 @@ on:
     branches:
       - main
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
 permissions:
@@ -31,13 +31,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install dependencies & Capacitor Android
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
-          npm install --no-save @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+          npm install --no-save --legacy-peer-deps @capacitor/core@6.2.1 @capacitor/cli@6.2.1 @capacitor/android@6.2.1
 
       - name: Compute & sync version numbering
         id: version
@@ -45,19 +46,25 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG_VER="${GITHUB_REF_NAME#v}"
             node scripts/sync-version.mjs --set="$TAG_VER" --build="${{ github.run_number }}"
+            RELEASE_TAG="$GITHUB_REF_NAME"
           else
             node scripts/sync-version.mjs --build="${{ github.run_number }}"
+            VERSION_NAME_TMP=$(node -p "require('./version.json').versionName")
+            VERSION_CODE_TMP=$(node -p "require('./version.json').versionCode")
+            RELEASE_TAG="v${VERSION_NAME_TMP}-b${VERSION_CODE_TMP}"
           fi
           VERSION_NAME=$(node -p "require('./version.json').versionName")
           VERSION_CODE=$(node -p "require('./version.json').versionCode")
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "tag_name=v${VERSION_NAME}-b${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Build web bundle
         run: npm run build
 
       - name: Prepare & sync Android project
+        env:
+          CI: 'true'
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -67,16 +74,102 @@ jobs:
 
       - name: Configure Android permissions
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.ACCESS_NETWORK_STATE" "$MANIFEST"; then
-            sed -i 's/<uses-permission android:name="android.permission.INTERNET" \/>/<uses-permission android:name="android.permission.INTERNET" \/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/>/' "$MANIFEST"
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            if (!xml.includes("android.permission.ACCESS_NETWORK_STATE")) {
+              xml = xml.replace("</manifest>", "    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />\n</manifest>");
+              fs.writeFileSync(p, xml);
+            }
+          '
+
+      - name: Configure Android SDK & accept licenses
+        run: |
+          set -e
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR"
           fi
+
+          if [ ! -w "$SDK_DIR" ]; then
+            echo "Adjusting write permissions on $SDK_DIR"
+            sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" || true
+          fi
+
+          if [ ! -w "$SDK_DIR" ]; then
+            echo "Runner SDK directory $SDK_DIR is read-only; provisioning user SDK at $HOME/android-sdk"
+            SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$SDK_DIR"
+          fi
+
+          COMPILE_SDK=$(node -e '
+            const fs = require("fs");
+            const p = "android/variables.gradle";
+            if (!fs.existsSync(p)) { console.log("34"); process.exit(0); }
+            const txt = fs.readFileSync(p, "utf8");
+            const m = /compileSdkVersion\s*=\s*(\d+)/.exec(txt);
+            console.log(m ? m[1] : "34");
+          ')
+          echo "Detected compileSdkVersion=$COMPILE_SDK"
+
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name "sdkmanager" -type f 2>/dev/null | sort -V | tail -n 1 || true)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "cmdline-tools sdkmanager not found; installing Android command-line tools..."
+            TMP_ZIP="/tmp/cmdline-tools.zip"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            rm -rf "$SDK_DIR/cmdline-tools/tmp_extract"
+            unzip -q -o "$TMP_ZIP" -d "$SDK_DIR/cmdline-tools/tmp_extract"
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mv "$SDK_DIR/cmdline-tools/tmp_extract/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+            rm -rf "$SDK_DIR/cmdline-tools/tmp_extract" "$TMP_ZIP"
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            chmod +x "$SDKMANAGER"
+          fi
+
+          echo "Using sdkmanager: $SDKMANAGER"
+          mkdir -p "$SDK_DIR/licenses"
+          set +e
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /tmp/sdk-licenses.log 2>&1
+          LIC_STATUS=$?
+          set -o pipefail
+          set -e
+          if [ "$LIC_STATUS" -ne 0 ]; then
+            cat /tmp/sdk-licenses.log
+            exit "$LIC_STATUS"
+          fi
+
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" \
+            "platform-tools" \
+            "platforms;android-${COMPILE_SDK}" \
+            "build-tools;${COMPILE_SDK}.0.0"
+
+          if [ ! -d "$SDK_DIR/platforms/android-${COMPILE_SDK}" ]; then
+            echo "Error: Android platform android-${COMPILE_SDK} failed to install in $SDK_DIR"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "sdk.dir=$SDK_DIR" > android/local.properties
 
       - name: Build Android APK installer
         working-directory: android
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8"
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug assembleRelease --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            ./gradlew assembleRelease --no-daemon --stacktrace
+          fi
 
       - name: Package & sign APK installer
         env:
@@ -89,19 +182,36 @@ jobs:
           VNAME="${{ steps.version.outputs.version_name }}"
           VCODE="${{ steps.version.outputs.version_code }}"
 
-          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
-            cp "android/app/build/outputs/apk/debug/app-debug.apk" \
-               "release-apks/arxivLab-v${VNAME}-b${VCODE}-debug.apk"
+          DEBUG_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$DEBUG_APK" ]; then
+            echo "Expected debug APK was not generated at $DEBUG_APK"
+            exit 1
           fi
+          cp "$DEBUG_APK" "release-apks/arxivLab-v${VNAME}-b${VCODE}-debug.apk"
 
           UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -f "$UNSIGNED_APK" ]; then
+            if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ]; then
+              echo "ANDROID_KEYSTORE_BASE64 is set, but ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_ALIAS is missing."
+              exit 1
+            fi
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
-            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+            trap 'rm -f release.keystore' EXIT
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" -type f | sort -V | tail -n 1)
+            if [ -z "$APKSIGNER" ]; then
+              echo "apksigner not found under $ANDROID_HOME/build-tools"
+              exit 1
+            fi
+            KEY_PASS_ARG=""
+            if [ -n "$ANDROID_KEY_PASSWORD" ]; then
+              KEY_PASS_ARG="--key-pass env:ANDROID_KEY_PASSWORD"
+            else
+              KEY_PASS_ARG="--key-pass env:ANDROID_KEYSTORE_PASSWORD"
+            fi
             "$APKSIGNER" sign \
               --ks release.keystore \
               --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-              --key-pass env:ANDROID_KEY_PASSWORD \
+              $KEY_PASS_ARG \
               --ks-key-alias "$ANDROID_KEY_ALIAS" \
               --out "release-apks/arxivLab-v${VNAME}-b${VCODE}-release.apk" \
               "$UNSIGNED_APK"

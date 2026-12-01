@@ -5,7 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import {
   buildArxivApiUrl,
-  decodeXmlEntities,
+  extractArxivHtmlSections,
   parseArxivAtomFeed,
   parseArxivRssMailing,
   SEED_PAPERS,
@@ -73,33 +73,6 @@ function filterSeedPapers(params: {
   });
 }
 
-function extractHtmlSections(html: string): Array<{ heading: string; body: string }> {
-  const sections: Array<{ heading: string; body: string }> = [];
-  const sectionRegex = /<section[^>]*class="[^"]*ltx_section[^"]*"[^>]*>([\s\S]*?)<\/section>/gi;
-  let match: RegExpExecArray | null = sectionRegex.exec(html);
-
-  while (match && sections.length < 10) {
-    const block = match[1];
-    const headingMatch = /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i.exec(block);
-    const heading = headingMatch
-      ? decodeXmlEntities(headingMatch[1].replace(/<[^>]+>/g, ' '))
-      : `Section ${sections.length + 1}`;
-
-    const paragraphs = [...block.matchAll(/<p[^>]*class="[^"]*ltx_p[^"]*"[^>]*>([\s\S]*?)<\/p>/gi)]
-      .map((p) => decodeXmlEntities(p[1].replace(/<[^>]+>/g, ' ')))
-      .filter((t) => t.length > 20);
-
-    if (paragraphs.length > 0) {
-      sections.push({
-        heading,
-        body: paragraphs.slice(0, 4).join('\n\n'),
-      });
-    }
-    match = sectionRegex.exec(html);
-  }
-
-  return sections;
-}
 
 async function createServer() {
   const app = express();
@@ -292,7 +265,7 @@ async function createServer() {
       }
 
       const html = await upstream.text();
-      const sections = extractHtmlSections(html);
+      const sections = extractArxivHtmlSections(html);
       res.json({ sections: sections.length > 0 ? sections : null });
     } catch {
       res.json({ sections: null });

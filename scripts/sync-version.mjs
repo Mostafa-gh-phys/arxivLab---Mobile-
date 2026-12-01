@@ -7,7 +7,8 @@ const pkgPath = path.join(rootDir, 'package.json');
 const gradlePath = path.join(rootDir, 'android', 'app', 'build.gradle');
 
 function parseSemver(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+  const cleaned = version.trim().replace(/^v/i, '').split(/[-+]/)[0];
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(cleaned);
   if (!match) {
     throw new Error(`Invalid semantic version: ${version}`);
   }
@@ -17,7 +18,7 @@ function parseSemver(version) {
 function computeVersionCode(versionName, buildNumber = 0) {
   const [major, minor, patch] = parseSemver(versionName);
   const base = major * 10000 + minor * 100 + patch;
-  return base + Number(buildNumber || 0);
+  return base + Math.max(0, Number.isFinite(Number(buildNumber)) ? Math.floor(Number(buildNumber)) : 0);
 }
 
 function bumpVersion(versionName, bumpType) {
@@ -25,7 +26,7 @@ function bumpVersion(versionName, bumpType) {
   if (bumpType === 'major') return `${major + 1}.0.0`;
   if (bumpType === 'minor') return `${major}.${minor + 1}.0`;
   if (bumpType === 'patch') return `${major}.${minor}.${patch + 1}`;
-  return versionName;
+  return `${major}.${minor}.${patch}`;
 }
 
 const args = process.argv.slice(2);
@@ -35,8 +36,8 @@ const buildArg = args.find((a) => a.startsWith('--build='))?.split('=')[1];
 
 const versionData = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
 if (setArg) {
-  parseSemver(setArg);
-  versionData.versionName = setArg.trim();
+  const [maj, min, pat] = parseSemver(setArg);
+  versionData.versionName = `${maj}.${min}.${pat}`;
 } else if (bumpArg && bumpArg !== 'none') {
   versionData.versionName = bumpVersion(versionData.versionName, bumpArg);
 }
@@ -52,9 +53,12 @@ fs.writeFileSync(pkgPath, `${JSON.stringify(pkgData, null, 2)}\n`);
 
 if (fs.existsSync(gradlePath)) {
   let gradle = fs.readFileSync(gradlePath, 'utf8');
+  if (!/versionCode\s+\d+/.test(gradle) || !/versionName\s+["'][^"']+["']/.test(gradle)) {
+    throw new Error(`Could not find versionCode/versionName fields in ${gradlePath}`);
+  }
   gradle = gradle
     .replace(/versionCode\s+\d+/, `versionCode ${versionData.versionCode}`)
-    .replace(/versionName\s+"[^"]+"/, `versionName "${versionData.versionName}"`);
+    .replace(/versionName\s+["'][^"']+["']/, `versionName "${versionData.versionName}"`);
   fs.writeFileSync(gradlePath, gradle);
   console.log(`Synced Android build.gradle -> ${versionData.versionName} (${versionData.versionCode})`);
 }

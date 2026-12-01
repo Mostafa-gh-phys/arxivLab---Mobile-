@@ -366,6 +366,34 @@ export function buildStructuredOfflineSections(paper: ArxivPaper): Array<{ headi
   return sections;
 }
 
+export function extractArxivHtmlSections(html: string): Array<{ heading: string; body: string }> {
+  const sections: Array<{ heading: string; body: string }> = [];
+  const sectionRegex = /<section[^>]*class="[^"]*ltx_section[^"]*"[^>]*>([\s\S]*?)<\/section>/gi;
+  let match: RegExpExecArray | null = sectionRegex.exec(html);
+
+  while (match && sections.length < 10) {
+    const block = match[1];
+    const headingMatch = /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i.exec(block);
+    const heading = headingMatch
+      ? decodeXmlEntities(headingMatch[1].replace(/<[^>]+>/g, ' '))
+      : `Section ${sections.length + 1}`;
+
+    const paragraphs = [...block.matchAll(/<p[^>]*class="[^"]*ltx_p[^"]*"[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map((p) => decodeXmlEntities(p[1].replace(/<[^>]+>/g, ' ')))
+      .filter((t) => t.length > 20);
+
+    if (paragraphs.length > 0) {
+      sections.push({
+        heading,
+        body: paragraphs.slice(0, 4).join('\n\n'),
+      });
+    }
+    match = sectionRegex.exec(html);
+  }
+
+  return sections;
+}
+
 export const SEED_PAPERS: ArxivPaper[] = [
   {
     id: '2611.04192',

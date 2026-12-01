@@ -5,6 +5,7 @@ import type {
   PaperBookmark,
   ReadingCollection,
 } from '../types/arxiv';
+import { fetchArxivHtmlSections, fetchArxivPdfBlob } from '../utils/arxivClient';
 import { buildStructuredOfflineSections, formatBibTeX } from '../utils/arxivParser';
 import {
   DEFAULT_COLLECTIONS,
@@ -126,33 +127,20 @@ export function useLibrary() {
 
       // Try fetching structured HTML sections when online
       try {
-        const htmlRes = await fetch(`/api/arxiv/html/${encodeURIComponent(paper.id)}`);
-        if (htmlRes.ok) {
-          const htmlData = (await htmlRes.json()) as {
-            sections: Array<{ heading: string; body: string }> | null;
-          };
-          if (htmlData.sections && htmlData.sections.length > 0) {
-            sections = [
-              { heading: 'Abstract', body: paper.summary },
-              ...htmlData.sections,
-            ];
-            sourceType = 'html-parsed';
-          }
+        const htmlSections = await fetchArxivHtmlSections(paper.id);
+        if (htmlSections && htmlSections.length > 0) {
+          sections = [
+            { heading: 'Abstract', body: paper.summary },
+            ...htmlSections,
+          ];
+          sourceType = 'html-parsed';
         }
       } catch {
         // Use structured abstract fallback
       }
 
       // Attempt to download and cache PDF binary in IndexedDB
-      let pdfBlob: Blob | null = null;
-      try {
-        const pdfRes = await fetch(`/api/arxiv/pdf/${encodeURIComponent(paper.id)}`);
-        if (pdfRes.ok && pdfRes.headers.get('content-type')?.includes('pdf')) {
-          pdfBlob = await pdfRes.blob();
-        }
-      } catch {
-        pdfBlob = null;
-      }
+      const pdfBlob = await fetchArxivPdfBlob(paper.id);
 
       const bibtex = formatBibTeX(paper);
       const textPayloadSize = new Blob([JSON.stringify({ paper, sections, bibtex })]).size;
